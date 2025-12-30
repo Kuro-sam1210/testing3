@@ -1,5 +1,5 @@
-import { apiInitializer } from "discourse/lib/api";
 import { next } from "@ember/runloop";
+import { apiInitializer } from "discourse/lib/api";
 
 export default apiInitializer((api) => {
   // TEMPORARY TESTING: Added back aggressive scroll restoration and DOM manipulation
@@ -256,6 +256,25 @@ export default apiInitializer((api) => {
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
+  }
+
+  // Helper function to properly remove widgets and their wrapper containers
+  function removeWidgetAndWrapper(widget) {
+    if (!widget) {
+      return;
+    }
+
+    // Check if widget is inside a wrapper container
+    const wrapper = widget.parentNode;
+    if (wrapper && wrapper.classList.contains('governance-widget-wrapper')) {
+      // Remove the entire wrapper container
+      wrapper.remove();
+      console.log("🗑️ [WIDGET] Removed widget and wrapper container");
+    } else {
+      // Remove just the widget (fallback for old structure)
+      widget.remove();
+      console.log("🗑️ [WIDGET] Removed widget (no wrapper found)");
+    }
   }
 
 
@@ -2518,7 +2537,7 @@ export default apiInitializer((api) => {
           widget.style.setProperty('margin-bottom', '20px', 'important');
           
           // Remove widget from container
-          widget.remove();
+          removeWidgetAndWrapper(widget);
           
           // Insert before first post
           if (firstPost && firstPost.parentNode) {
@@ -2610,7 +2629,7 @@ export default apiInitializer((api) => {
               widget.style.setProperty('max-width', '100%', 'important');
               widget.style.setProperty('margin-bottom', '12px', 'important');
               
-              widget.remove();
+              removeWidgetAndWrapper(widget);
               container.appendChild(widget);
             });
           });
@@ -2790,7 +2809,7 @@ export default apiInitializer((api) => {
           console.log(`🔵 [RENDER] Widget ${statusWidgetId} already exists, updating in place to prevent blinking`);
         } else {
           // URL or order changed - need to remove and recreate
-          existingWidget.remove();
+          removeWidgetAndWrapper(existingWidget);
           console.log(`🔵 [RENDER] Removed existing widget with ID: ${statusWidgetId} (order or URL changed)`);
         }
       }
@@ -3672,7 +3691,7 @@ export default apiInitializer((api) => {
     if (closeBtn) {
       closeBtn.addEventListener('click', () => {
         statusWidget.style.display = 'none';
-        statusWidget.remove();
+        removeWidgetAndWrapper(statusWidget);
       });
     }
     
@@ -3758,52 +3777,17 @@ export default apiInitializer((api) => {
       statusWidget.style.display = 'block';
       statusWidget.style.visibility = 'visible';
       statusWidget.style.opacity = '1';
-      statusWidget.style.position = 'relative';
-      statusWidget.style.marginBottom = '20px';
+      statusWidget.style.position = 'absolute'; // Absolutely position to avoid affecting scroll
+      statusWidget.style.top = '0';
+      statusWidget.style.left = '0';
+      statusWidget.style.right = '0';
       statusWidget.style.width = '100%';
       statusWidget.style.maxWidth = '100%';
-      statusWidget.style.marginLeft = '0';
-      statusWidget.style.marginRight = '0';
       statusWidget.style.zIndex = '1';
+      statusWidget.style.marginBottom = '20px';
       
       // Insert widget in correct order based on stage (temp-check -> arfc -> aip)
       // Widgets appear at top of proposal, before first post
-      
-      // CHECK FOR PLACEHOLDER: If placeholder exists, append widget to it instead of inserting separately
-      const placeholder = document.getElementById('snapshot-widget-placeholder');
-      if (placeholder && placeholder.parentNode) {
-        // Check if placeholder still has loading content
-        const hasLoadingContent = placeholder.querySelector('.placeholder-content');
-        if (hasLoadingContent) {
-          // First widget - replace loading content with widget
-          placeholder.innerHTML = statusWidget.outerHTML;
-        } else {
-          // Subsequent widgets - append to placeholder
-          placeholder.insertAdjacentHTML('beforeend', statusWidget.outerHTML);
-        }
-        
-        // Copy attributes from the first widget to placeholder (for ID and classes)
-        if (hasLoadingContent) {
-          Array.from(statusWidget.attributes).forEach(attr => {
-            if (attr.name === 'id') {
-              placeholder.id = statusWidget.id; // Change placeholder ID to widget ID
-            } else {
-              placeholder.setAttribute(attr.name, attr.value);
-            }
-          });
-          // Copy classes
-          placeholder.className = statusWidget.className + ' snapshot-widget-placeholder';
-        }
-        
-        console.log(`✅ [PLACEHOLDER] ${hasLoadingContent ? 'Replaced' : 'Appended to'} placeholder with widget:`, statusWidget.id);
-        
-        // Remove URL from rendering set
-        if (proposalUrl) {
-          renderingUrls.delete(proposalUrl);
-          renderingUrls.delete(normalizeAIPUrl(proposalUrl));
-        }
-        return; // Exit - widget is now in placeholder
-      }
       // CRITICAL: Wait for Discourse scroll restore before inserting to prevent scroll conflicts
       waitForDiscourseScrollRestore(() => {
         requestAnimationFrame(() => {
@@ -3838,6 +3822,29 @@ export default apiInitializer((api) => {
                 }
               }
               
+              // Create a zero-height wrapper container for absolute positioning
+              const wrapperContainer = document.createElement('div');
+              wrapperContainer.className = 'governance-widget-wrapper';
+              wrapperContainer.style.cssText = `
+                position: relative;
+                height: 0;
+                overflow: visible;
+                margin: 0;
+                padding: 0;
+                border: none;
+                background: transparent;
+                pointer-events: none;
+              `;
+
+              // Style the widget for absolute positioning within the wrapper
+              statusWidget.style.position = 'absolute';
+              statusWidget.style.top = '0';
+              statusWidget.style.left = '0';
+              statusWidget.style.width = '100%';
+              statusWidget.style.zIndex = '10';
+              statusWidget.style.pointerEvents = 'auto'; // Override wrapper's pointer-events
+
+              // Insert the wrapper container at the appropriate position
               if (widgetsContainer && existingWidgets.length > 0) {
                 // Sort existing widgets by proposal order to ensure correct positioning
                 const sortedWidgets = [...existingWidgets].sort((a, b) => {
@@ -3845,10 +3852,10 @@ export default apiInitializer((api) => {
                   const orderB = parseInt(b.getAttribute("data-proposal-order") || b.getAttribute("data-stage-order") || "999", 10);
                   return orderA - orderB; // Ascending order (0, 1, 2, ...)
                 });
-                
+
                 // Find the correct position to insert based on proposal order (order in content)
                 let insertBefore = null;
-                
+
                 // Find first widget with higher proposal order
                 for (const widget of sortedWidgets) {
                   const widgetProposalOrder = parseInt(widget.getAttribute("data-proposal-order") || widget.getAttribute("data-stage-order") || "999", 10);
@@ -3857,61 +3864,66 @@ export default apiInitializer((api) => {
                     break;
                   }
                 }
-                
+
                 if (insertBefore) {
-                  widgetsContainer.insertBefore(statusWidget, insertBefore);
-                  console.log(`✅ [WIDGET] Widget inserted in correct order (proposal order: ${thisProposalOrder}, before widget with order: ${insertBefore.getAttribute("data-proposal-order")})`);
+                  // Insert wrapper before the next widget's wrapper
+                  const nextWrapper = insertBefore.parentNode?.classList.contains('governance-widget-wrapper') ? insertBefore.parentNode : insertBefore;
+                  widgetsContainer.insertBefore(wrapperContainer, nextWrapper);
+                  console.log(`✅ [WIDGET] Wrapper inserted in correct order (proposal order: ${thisProposalOrder}, before widget with order: ${insertBefore.getAttribute("data-proposal-order")})`);
                 } else {
                   // No widget with higher order, insert at end (after all existing widgets, before first post)
                   if (firstPost && firstPost.parentNode) {
                     // Insert before first post (which is after all widgets)
-                    firstPost.parentNode.insertBefore(statusWidget, firstPost);
+                    firstPost.parentNode.insertBefore(wrapperContainer, firstPost);
                   } else if (topicBody) {
                     // Append to topic body
-                    console.log("📌 [RENDER] Appending widget to topic body");
-                    topicBody.appendChild(statusWidget);
+                    console.log("📌 [RENDER] Appending wrapper to topic body");
+                    topicBody.appendChild(wrapperContainer);
                   } else {
                     const mainContent = document.querySelector('main, .topic-body, .posts-wrapper, [role="main"]');
                     if (mainContent) {
-                      mainContent.appendChild(statusWidget);
+                      mainContent.appendChild(wrapperContainer);
                     } else {
-                      document.body.appendChild(statusWidget);
+                      document.body.appendChild(wrapperContainer);
                     }
                   }
-                  console.log(`✅ [WIDGET] Widget appended at end (proposal order: ${thisProposalOrder}) - highest order widget`);
+                  console.log(`✅ [WIDGET] Wrapper appended at end (proposal order: ${thisProposalOrder}) - highest order widget`);
                 }
               } else {
                 // No existing widgets, insert before first post or at beginning
                 if (firstPost && firstPost.parentNode) {
-                  firstPost.parentNode.insertBefore(statusWidget, firstPost);
-                  console.log("✅ [WIDGET] Widget inserted before first post (first widget)");
+                  firstPost.parentNode.insertBefore(wrapperContainer, firstPost);
+                  console.log("✅ [WIDGET] Wrapper inserted before first post (first widget)");
                 } else if (topicBody) {
                   if (topicBody.firstChild) {
-                    topicBody.insertBefore(statusWidget, topicBody.firstChild);
-                } else {
-                  topicBody.appendChild(statusWidget);
-                }
-                console.log("✅ [WIDGET] Widget inserted in topic body (first widget)");
-              } else {
-                const mainContent = document.querySelector('main, .topic-body, .posts-wrapper, [role="main"]');
-                if (mainContent) {
-                  if (mainContent.firstChild) {
-                    mainContent.insertBefore(statusWidget, mainContent.firstChild);
+                    topicBody.insertBefore(wrapperContainer, topicBody.firstChild);
                   } else {
-                    mainContent.appendChild(statusWidget);
+                    topicBody.appendChild(wrapperContainer);
                   }
-                  console.log("✅ [WIDGET] Widget inserted in main content (first widget)");
+                  console.log("✅ [WIDGET] Wrapper inserted in topic body (first widget)");
                 } else {
-                  const bodyFirstChild = document.body.firstElementChild || document.body.firstChild;
-                  if (bodyFirstChild) {
-                    document.body.insertBefore(statusWidget, bodyFirstChild);
+                  const mainContent = document.querySelector('main, .topic-body, .posts-wrapper, [role="main"]');
+                  if (mainContent) {
+                    if (mainContent.firstChild) {
+                      mainContent.insertBefore(wrapperContainer, mainContent.firstChild);
+                    } else {
+                      mainContent.appendChild(wrapperContainer);
+                    }
+                    console.log("✅ [WIDGET] Wrapper inserted in main content (first widget)");
                   } else {
-                    document.body.appendChild(statusWidget);
+                    const bodyFirstChild = document.body.firstElementChild || document.body.firstChild;
+                    if (bodyFirstChild) {
+                      document.body.insertBefore(wrapperContainer, bodyFirstChild);
+                    } else {
+                      document.body.appendChild(wrapperContainer);
+                    }
+                    console.log("✅ [WIDGET] Wrapper inserted in body (first widget)");
                   }
-                  console.log("✅ [WIDGET] Widget inserted in body (first widget)");
                 }
               }
-            }
+
+              // Insert the widget into the wrapper
+              wrapperContainer.appendChild(statusWidget);
           
             // CRITICAL: Widget is already fully styled and visible before insertion
             // Just ensure it stays visible after DOM insertion
@@ -4240,7 +4252,7 @@ export default apiInitializer((api) => {
       if (existingWidget) {
         // Replace existing widget with loader if data is incomplete
         console.log(`🔵 [WIDGET] Replacing incomplete widget with loader for ${originalUrl}`);
-        existingWidget.remove();
+        removeWidgetAndWrapper(existingWidget);
       }
       
       // Loaders disabled - don't show anything if data is incomplete
@@ -4344,7 +4356,7 @@ export default apiInitializer((api) => {
         existingWidgetsByUrl.forEach(widget => {
           // Don't remove if it's the same widget we're about to update
           if (widget.id !== statusWidgetId) {
-            widget.remove();
+            removeWidgetAndWrapper(widget);
             // Clean up stored data
             const existingWidgetId = widget.getAttribute('data-tally-status-id');
             if (existingWidgetId) {
@@ -4366,7 +4378,7 @@ export default apiInitializer((api) => {
           existingWidgetsByType.forEach(widget => {
             // Don't remove if it's the same widget we're about to update
             if (widget.id !== statusWidgetId) {
-              widget.remove();
+              removeWidgetAndWrapper(widget);
               // Clean up stored data
               const existingWidgetId = widget.getAttribute('data-tally-status-id');
               if (existingWidgetId) {
@@ -4841,7 +4853,7 @@ export default apiInitializer((api) => {
       closeBtn.parentNode.replaceChild(newCloseBtn, closeBtn);
       newCloseBtn.addEventListener('click', () => {
         statusWidget.style.display = 'none';
-        statusWidget.remove();
+        removeWidgetAndWrapper(statusWidget);
       });
     }
 
@@ -6843,8 +6855,8 @@ export default apiInitializer((api) => {
     isWidgetSetupRunning = true;
     console.log("🔵 [TOPIC] Setting up widgets - one per proposal URL...");
     
-    // Show placeholder immediately to reserve space
-    showWidgetPlaceholder();
+    // Show main loader to prevent blinking while widgets are being fetched
+    showMainWidgetLoader();
     
     // Category filtering - only run in allowed categories
     const allowedCategories = []; // e.g., ['governance', 'proposals', 'aave-governance']
@@ -8409,13 +8421,13 @@ export default apiInitializer((api) => {
               // Remove from tracking sets when clearing widget
               renderingUrls.delete(widgetUrl);
               fetchingUrls.delete(widgetUrl);
-              widget.remove();
+              removeWidgetAndWrapper(widget);
             } else {
               console.log(`🔵 [WIDGET] Preserving widget with matching URL: ${widgetUrl}`);
             }
           } else {
             // No URL - remove it
-            widget.remove();
+            removeWidgetAndWrapper(widget);
           }
         });
       } else {
@@ -9090,9 +9102,8 @@ export default apiInitializer((api) => {
     
     // Hide main loader once widgets start appearing
     // Use a small delay to ensure widgets are rendered before hiding loader
-    // NOTE: With placeholder approach, loader is replaced by widgets automatically
     setTimeout(() => {
-      // hideMainWidgetLoader(); // Not needed - placeholder gets replaced
+      hideMainWidgetLoader();
     }, 100);
     
     // Ensure widgets are visible after a delay
@@ -9100,14 +9111,14 @@ export default apiInitializer((api) => {
       ensureAIPWidgetsVisible();
       console.log("✅ [TOPIC] Ensured all widgets are visible after processing all proposals");
       // Final check to hide loader if still visible
-      // hideMainWidgetLoader(); // Not needed - placeholder gets replaced
+      hideMainWidgetLoader();
     }, 500); // Give widgets time to render
     
     // Also ensure visibility after a short delay to catch any lazy-loaded widgets
     setTimeout(() => {
       ensureAIPWidgetsVisible();
       // Final hide of loader
-      // hideMainWidgetLoader(); // Not needed - placeholder gets replaced
+      hideMainWidgetLoader();
     }, 300);
   }
   
@@ -9127,19 +9138,18 @@ export default apiInitializer((api) => {
   let mainWidgetLoader = null;
   
   /**
-   * Show placeholder immediately to reserve space (prevents layout shift)
+   * Show main loader at widget insertion point to prevent blinking
    */
-  function showWidgetPlaceholder() {
-    // Only show placeholder on topic pages
+  function showMainWidgetLoader() {
+    // Only show loader on topic pages
     const isTopicPage = window.location.pathname.match(/^\/t\//);
     if (!isTopicPage) {
       return;
     }
     
-    // Remove existing placeholder if any
-    const existingPlaceholder = document.getElementById('snapshot-widget-placeholder');
-    if (existingPlaceholder) {
-      existingPlaceholder.remove();
+    // Remove existing loader if any
+    if (mainWidgetLoader && mainWidgetLoader.parentNode) {
+      mainWidgetLoader.remove();
     }
     
     // Find insertion point (where widgets will appear)
@@ -9150,84 +9160,32 @@ export default apiInitializer((api) => {
       return; // Can't find insertion point
     }
     
-    // Create placeholder element immediately (no scroll waiting)
-    const placeholder = document.createElement('div');
-    placeholder.id = 'snapshot-widget-placeholder';
-    placeholder.className = 'snapshot-widget-placeholder';
-    
-    // Add CSS for fixed height
-    const style = document.createElement('style');
-    style.textContent = `
-      #snapshot-widget-placeholder {
-        min-height: 120px;
-        width: 100%;
-        display: block;
-        visibility: visible;
-        opacity: 1;
-        margin-bottom: 20px;
-      }
-      #snapshot-widget-placeholder.tally-status-widget-container {
-        min-height: auto; /* Allow natural height once widgets are loaded */
-      }
-      #snapshot-widget-placeholder .placeholder-content {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        background: #f8f9fa;
-        border: 1px solid #e9ecef;
-        border-radius: 8px;
-        color: #6c757d;
-      }
-      #snapshot-widget-placeholder .placeholder-spinner {
-        width: 20px;
-        height: 20px;
-        border: 2px solid #e9ecef;
-        border-top: 2px solid #007bff;
-        border-radius: 50%;
-        animation: spin 1s linear infinite;
-        margin-right: 10px;
-      }
-      @keyframes spin {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
-      }
-    `;
-    document.head.appendChild(style);
-    
-    placeholder.innerHTML = `
-      <div class="placeholder-content">
-        <div class="placeholder-spinner"></div>
-        <span class="placeholder-text">Loading governance proposals...</span>
+    // Create loader element
+    mainWidgetLoader = document.createElement('div');
+    mainWidgetLoader.id = 'governance-widgets-main-loader';
+    mainWidgetLoader.className = 'governance-widgets-main-loader';
+    mainWidgetLoader.innerHTML = `
+      <div class="loader-content">
+        <div class="loading-spinner"></div>
+        <span class="loader-text">Loading governance proposals...</span>
       </div>
     `;
     
-    // Insert placeholder immediately at widget insertion point
-    if (firstPost && firstPost.parentNode) {
-      firstPost.parentNode.insertBefore(placeholder, firstPost);
-    } else if (topicBody) {
-      topicBody.insertBefore(placeholder, topicBody.firstChild);
-    } else {
-      const mainContent = document.querySelector('main, [role="main"]');
-      if (mainContent) {
-        mainContent.insertBefore(placeholder, mainContent.firstChild);
+    // Insert loader at widget insertion point (wait for scroll restore)
+    waitForDiscourseScrollRestore(() => {
+      if (firstPost && firstPost.parentNode) {
+        firstPost.parentNode.insertBefore(mainWidgetLoader, firstPost);
+      } else if (topicBody) {
+        topicBody.insertBefore(mainWidgetLoader, topicBody.firstChild);
+      } else {
+        const mainContent = document.querySelector('main, [role="main"]');
+        if (mainContent) {
+          mainContent.insertBefore(mainWidgetLoader, mainContent.firstChild);
+        }
       }
-    }
-    
-    console.log("🔵 [PLACEHOLDER] Widget placeholder shown immediately");
-  }
-  
-  /**
-   * Replace placeholder contents with actual widgets (no height change)
-   */
-  function replacePlaceholderWithWidgets(widgetsHtml) {
-    const placeholder = document.getElementById('snapshot-widget-placeholder');
-    if (placeholder) {
-      placeholder.innerHTML = widgetsHtml;
-      console.log("✅ [PLACEHOLDER] Placeholder replaced with widgets");
-    } else {
-      console.warn("⚠️ [PLACEHOLDER] Placeholder not found for replacement");
-    }
+      
+      console.log("🔵 [LOADER] Main widget loader shown");
+    });
   }
   
   /**
@@ -10946,7 +10904,7 @@ export default apiInitializer((api) => {
               const widgets = node.classList?.contains('tally-status-widget-container') 
                 ? [node] 
                 : node.querySelectorAll?.('.tally-status-widget-container') || [];
-              widgets.forEach((widget) => widget.remove());
+              widgets.forEach((widget) => removeWidgetAndWrapper(widget));
               // Also check if node itself is the container
               if (node.id === 'governance-widgets-wrapper') {
                 node.remove();
@@ -10956,7 +10914,7 @@ export default apiInitializer((api) => {
         });
         // Also clean up any existing widgets and container
         const allWidgets = document.querySelectorAll('.tally-status-widget-container');
-        allWidgets.forEach(widget => widget.remove());
+        allWidgets.forEach(widget => removeWidgetAndWrapper(widget));
         const container = document.getElementById('governance-widgets-wrapper');
         if (container) {
           container.remove();
@@ -11204,15 +11162,10 @@ export default apiInitializer((api) => {
       console.log("🔍 [TOPIC] Page changed to non-topic page - cleaning up widgets");
       // Remove all widgets and container
       const allWidgets = document.querySelectorAll('.tally-status-widget-container');
-      allWidgets.forEach(widget => widget.remove());
+      allWidgets.forEach(widget => removeWidgetAndWrapper(widget));
       const container = document.getElementById('governance-widgets-wrapper');
       if (container) {
         container.remove();
-      }
-      // Remove placeholder if it exists
-      const placeholder = document.getElementById('snapshot-widget-placeholder');
-      if (placeholder) {
-        placeholder.remove();
       }
       // Reset topic tracking
       widgetSetupCompleted = false;
