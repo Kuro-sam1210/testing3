@@ -2372,9 +2372,22 @@ export default apiInitializer((api) => {
           sidebar.hasAttribute('hidden')) {
         return true;
       }
+      
+      // Check for transform/translate indicating collapse
+      const transform = computedStyle.transform;
+      if (transform && (transform.includes('translateX(-100%)') || transform.includes('translateX(-320px)'))) {
+        return true;
+      }
+      
       // Check body classes
       if (document.body.classList.contains('sidebar-collapsed') ||
           document.body.classList.contains('no-sidebar')) {
+        return true;
+      }
+      
+      // Check for aria-expanded attribute
+      const ariaExpanded = sidebar.getAttribute('aria-expanded');
+      if (ariaExpanded === 'false') {
         return true;
       }
     } else {
@@ -2384,8 +2397,19 @@ export default apiInitializer((api) => {
     return false;
   }
 
+  // Track if initial load is complete to prevent mode switching
+  let initialLoadComplete = false;
+  setTimeout(() => {
+    initialLoadComplete = true;
+  }, 3000); // Allow 3 seconds for initial load
+
   // Determine if widget should be inline (top) or fixed (right side)
   function shouldShowWidgetInline() {
+    // During initial load, always use inline to prevent switching
+    if (!initialLoadComplete) {
+      return true;
+    }
+    
     const width = window.innerWidth;
     
     // Less than 1480px: always inline (top)
@@ -2405,7 +2429,7 @@ export default apiInitializer((api) => {
     return !sidebarCollapsed; // If sidebar is expanded, show inline; if collapsed, show fixed
   }
 
-  // Returns container for large screens (fixed positioning), null for mobile (inline positioning)
+  // Returns container for large screens (absolute positioning), null for mobile (inline positioning)
   function getOrCreateWidgetsContainer() {
     // Check if widget should be inline or fixed based on screen width and sidebar state
     const shouldInline = shouldShowWidgetInline();
@@ -2422,20 +2446,14 @@ export default apiInitializer((api) => {
       container.style.display = 'flex';
       container.style.flexDirection = 'column';
       container.style.gap = '16px';
-      container.style.setProperty('position', 'fixed', 'important');
-      container.style.setProperty('z-index', '500', 'important');
-      container.style.setProperty('width', '320px', 'important');
-      container.style.setProperty('max-width', '320px', 'important');
-      container.style.setProperty('max-height', 'calc(100vh - 100px)', 'important');
-      container.style.setProperty('overflow-y', 'auto', 'important');
-      // Ensure container stays visible and fixed during scroll
-      container.style.setProperty('visibility', 'visible', 'important');
-      container.style.setProperty('opacity', '1', 'important');
-      container.style.setProperty('display', 'flex', 'important');
-      // Optimize for fixed positioning
-      container.style.setProperty('will-change', 'transform', 'important');
-      container.style.setProperty('backface-visibility', 'hidden', 'important');
-      container.style.setProperty('transform', 'translateZ(0)', 'important');
+      // Use absolute positioning within a zero-height wrapper
+      container.style.position = 'absolute';
+      container.style.top = '0';
+      container.style.left = '0';
+      container.style.width = '100%';
+      container.style.height = '0'; // Zero height to avoid affecting scroll
+      container.style.overflow = 'visible'; // Allow widgets to be visible
+      container.style.pointerEvents = 'none'; // Container doesn't intercept events
       
       // Position container like tally widget - fixed on right side
       updateContainerPosition(container);
@@ -2446,7 +2464,7 @@ export default apiInitializer((api) => {
           document.body.appendChild(container);
         });
       });
-      console.log("✅ [CONTAINER] Created widgets container for column layout");
+      console.log("✅ [CONTAINER] Created widgets container for absolute positioning");
       
       // Update position on resize - handles desktop to mobile transitions
       let updateTimeout;
@@ -2456,21 +2474,20 @@ export default apiInitializer((api) => {
           if (container) {
             // Ensure container is still in DOM (re-append if needed)
             if (!container.parentNode) {
-              console.log("🔵 [RESIZE] Container removed from DOM, re-appending...");
-              document.body.appendChild(container);
+              preserveScrollPosition(() => {
+                document.body.appendChild(container);
+              });
             }
             
             // Always update position on resize (handles desktop ↔ mobile transitions)
-            // This ensures widget stays visible when switching between screen sizes
             updateContainerPosition(container);
             
             // Also force visibility to prevent disappearing
-            // Use a small delay to ensure DOM is ready after resize
             setTimeout(() => {
               ensureAllWidgetsVisible();
             }, 50);
           }
-        }, 100);
+        }, 500); // Increased debounce to 500ms
       };
       
       // Update on resize to handle screen size changes (desktop ↔ mobile)
@@ -2482,7 +2499,7 @@ export default apiInitializer((api) => {
     return container;
   }
   
-  // Update container position - fixed on desktop, relative on mobile/tablet
+  // Update container position - absolute positioning with zero height
   // CRITICAL: Only updates position/width when screen size or sidebar state changes, not on every call
   let lastScreenWidth = window.innerWidth;
   let lastSidebarCollapsed = null;
@@ -2514,8 +2531,17 @@ export default apiInitializer((api) => {
       if (widgets.length > 0) {
         console.log(`🔵 [RESIZE] Moving ${widgets.length} widget(s) from container to topic body (mobile)`);
         
+        // Improved first post detection with multiple fallbacks
         const allPosts = Array.from(document.querySelectorAll('.topic-post, .post, [data-post-id], article[data-post-id]'));
-        const firstPost = allPosts.length > 0 ? allPosts[0] : null;
+        let firstPost = allPosts.length > 0 ? allPosts[0] : null;
+        
+        // Additional fallbacks for first post
+        if (!firstPost) {
+          firstPost = document.querySelector('.topic-body .post-stream article:first-child') ||
+                     document.querySelector('.posts-wrapper article:first-child') ||
+                     document.querySelector('[data-topic-id] article:first-child');
+        }
+        
         const topicBody = document.querySelector('.topic-body, .posts-wrapper, .post-stream, .topic-post-stream');
         
         // Sort widgets by order attribute to maintain correct order
@@ -2535,39 +2561,38 @@ export default apiInitializer((api) => {
           widget.style.setProperty('width', '100%', 'important');
           widget.style.setProperty('max-width', '100%', 'important');
           widget.style.setProperty('margin-bottom', '20px', 'important');
+          widget.style.setProperty('pointer-events', 'auto', 'important'); // Restore pointer events
           
           // Remove widget from container
           removeWidgetAndWrapper(widget);
           
-          // Insert before first post
+          // Insert before first post with improved detection
           if (firstPost && firstPost.parentNode) {
             // Find last widget before first post
             const siblings = Array.from(firstPost.parentNode.children);
             let insertBefore = firstPost;
             for (let i = siblings.indexOf(firstPost) - 1; i >= 0; i--) {
-              if (siblings[i].classList.contains('tally-status-widget-container')) {
-                insertBefore = siblings[i].nextSibling || firstPost;
+              const sibling = siblings[i];
+              if (sibling.classList && sibling.classList.contains('tally-status-widget-container')) {
+                insertBefore = sibling.nextSibling || firstPost;
                 break;
               }
             }
             firstPost.parentNode.insertBefore(widget, insertBefore);
+            console.log(`✅ [RESIZE] Inserted widget before first post (improved detection)`);
           } else if (topicBody) {
             // Fallback: append to topic body
             const widgetsInBody = Array.from(topicBody.querySelectorAll('.tally-status-widget-container'));
             if (widgetsInBody.length > 0) {
-              const lastWidget = widgetsInBody[widgetsInBody.length - 1];
-              if (lastWidget.nextSibling) {
-                topicBody.insertBefore(widget, lastWidget.nextSibling);
-              } else {
-                topicBody.appendChild(widget);
-              }
+              topicBody.insertBefore(widget, widgetsInBody[widgetsInBody.length - 1].nextSibling);
             } else {
-              if (topicBody.firstChild) {
-                topicBody.insertBefore(widget, topicBody.firstChild);
-              } else {
-                topicBody.appendChild(widget);
-              }
+              topicBody.insertBefore(widget, topicBody.firstChild);
             }
+            console.log(`✅ [RESIZE] Inserted widget in topic body (fallback)`);
+          } else {
+            // Last resort: append to body
+            document.body.appendChild(widget);
+            console.log(`⚠️ [RESIZE] Inserted widget at body (last resort)`);
           }
         });
         
@@ -2577,16 +2602,16 @@ export default apiInitializer((api) => {
       // Hide/remove container on mobile (widgets are now inline)
       container.style.setProperty('display', 'none', 'important');
     } else {
-      // Desktop: Move widgets from topic body back to container (fixed positioning)
+      // Desktop: Move widgets from topic body back to container (absolute positioning)
       if (container.parentNode === document.body) {
         // Container is already in body, just ensure it's visible
-        container.style.setProperty('display', 'flex', 'important');
+        container.style.setProperty('display', 'block', 'important');
       } else {
         // Container not in body, re-append it
         preserveScrollPosition(() => {
           document.body.appendChild(container);
         });
-        container.style.setProperty('display', 'flex', 'important');
+        container.style.setProperty('display', 'block', 'important');
       }
       
       // Find widgets in topic body that should be in container
@@ -2601,9 +2626,6 @@ export default apiInitializer((api) => {
           const parent = widget.parentNode;
           return parent && parent !== container && 
                  (parent === topicBody || 
-                  (firstPost && parent.contains(firstPost)) ||
-                  parent.classList.contains('posts-wrapper') ||
-                  parent.classList.contains('post-stream') ||
                   parent.classList.contains('topic-post-stream'));
         });
         
@@ -2620,16 +2642,9 @@ export default apiInitializer((api) => {
           // Move each widget to container
           preserveScrollPosition(() => {
             widgetsToMove.forEach(widget => {
-              // Update widget styles for desktop (fixed positioning in container)
-              widget.style.setProperty('position', 'relative', 'important');
-              widget.style.setProperty('left', 'auto', 'important');
-              widget.style.setProperty('right', 'auto', 'important');
-              widget.style.setProperty('top', 'auto', 'important');
-              widget.style.setProperty('width', '100%', 'important');
-              widget.style.setProperty('max-width', '100%', 'important');
-              widget.style.setProperty('margin-bottom', '12px', 'important');
-              
-              removeWidgetAndWrapper(widget);
+              // Update widget styles for absolute positioning
+              widget.style.setProperty('position', 'absolute', 'important');
+              widget.style.setProperty('pointer-events', 'auto', 'important');
               container.appendChild(widget);
             });
           });
@@ -2638,8 +2653,8 @@ export default apiInitializer((api) => {
         }
       }
       
-      // Desktop: Use fixed positioning (right side) - percentage-based like Tally widget
-      container.style.setProperty('position', 'fixed', 'important');
+      // Desktop: Use absolute positioning (right side) - percentage-based like Tally widget
+      container.style.setProperty('position', 'absolute', 'important');
       container.style.setProperty('z-index', '500', 'important');
       container.style.setProperty('right', '2%', 'important'); // Percentage-based distance from right edge
       container.style.setProperty('left', 'auto', 'important');
@@ -2647,7 +2662,7 @@ export default apiInitializer((api) => {
       // CRITICAL: Keep width fixed at 320px to prevent width changes on scroll
       container.style.setProperty('width', '320px', 'important');
       container.style.setProperty('max-width', '320px', 'important');
-      // Optimize for fixed positioning (prevent flickering during scroll)
+      // Optimize for absolute positioning (prevent flickering during scroll)
       container.style.setProperty('will-change', 'transform', 'important');
       container.style.setProperty('backface-visibility', 'hidden', 'important');
       container.style.setProperty('transform', 'translateZ(0)', 'important');
